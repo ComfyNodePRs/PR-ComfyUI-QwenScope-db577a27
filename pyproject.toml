@@ -16,9 +16,11 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Nynxz/ComfyUI-QwenScope"
+Homepage = "https://github.com/embeddr-net/ComfyUI-QwenScope"
 
 [tool.comfy]
 PublisherId = "nynxz"
-DisplayName = "ComfyUI-QwenScope"
+DisplayName = "ComfyUI QwenScope"
 Icon = ""
+Description = "Steer image generation toward learned concepts (cinematic, ethereal, etc.) using SAE/contrastive direction vectors. No LoRA, no fine-tuning — just plug in a lens and adjust strength."
+Repository = "https://github.com/embeddr-net/ComfyUI-QwenScope"
