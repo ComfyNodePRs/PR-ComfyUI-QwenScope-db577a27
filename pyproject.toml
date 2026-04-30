@@ -1,0 +1,24 @@
+[project]
+name = "comfyui-qwenscope"
+version = "0.1.0"
+description = "ComfyUI nodes for Qwen-Scope SAE interpretability and steering."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Nynxz" }]
+requires-python = ">=3.10"
+dependencies = [
+    "torch",
+    "transformers>=4.45",
+    "huggingface_hub",
+    "safetensors",
+    "Pillow",
+    "numpy",
+]
+
+[project.urls]
+Homepage = "https://github.com/Nynxz/ComfyUI-QwenScope"
+
+[tool.comfy]
+PublisherId = "nynxz"
+DisplayName = "ComfyUI-QwenScope"
+Icon = ""
