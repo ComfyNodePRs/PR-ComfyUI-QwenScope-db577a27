@@ -16,6 +16,7 @@ dependencies = [
 ]
 
 [project.urls]
+Repository = "https://github.com/embeddr-net/ComfyUI-QwenScope"
 Homepage = "https://github.com/embeddr-net/ComfyUI-QwenScope"
 
 [tool.comfy]
