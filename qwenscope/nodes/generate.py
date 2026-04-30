@@ -2,42 +2,48 @@
 
 from __future__ import annotations
 
-import torch
 from contextlib import nullcontext
 
+import torch
+
+from comfy_api.latest import io
+
 from .. import runtime
+from ..qtypes import QSCOPE_MODEL, QSCOPE_STEER
 
 
-class QwenScopeGenerate:
+class QwenScopeGenerateNode(io.ComfyNode):
     """Standard `model.generate()` with optional steering hooks active."""
 
-    CATEGORY = "QwenScope/Generate"
-    RETURN_TYPES = ("STRING", "STRING")
-    RETURN_NAMES = ("text", "info")
-    FUNCTION = "run"
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="QwenScopeGenerate",
+            display_name="Generate (Qwen)",
+            category="QwenScope/Generate",
+            description="Generate text from a Qwen model. Optional steer plan applies hooks.",
+            inputs=[
+                QSCOPE_MODEL.Input("model"),
+                io.String.Input("prompt", default="Once upon a time", multiline=True),
+                io.Combo.Input("template", options=["raw", "think", "no_think"], default="raw"),
+                io.Int.Input("max_new_tokens", default=128, min=1, max=4096),
+                io.Float.Input("temperature", default=0.7, min=0.0, max=2.0, step=0.05),
+                io.Float.Input("top_p", default=0.95, min=0.0, max=1.0, step=0.01),
+                io.Int.Input("top_k", default=40, min=0, max=1000),
+                io.Float.Input("repetition_penalty", default=1.05, min=0.0, max=2.0, step=0.01),
+                io.Int.Input("seed", default=0, min=0, max=0xFFFFFFFF),
+                io.Boolean.Input("skip_special_tokens", default=True),
+                QSCOPE_STEER.Input("steer", optional=True),
+            ],
+            outputs=[
+                io.String.Output(display_name="text"),
+                io.String.Output(display_name="info"),
+            ],
+        )
 
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "model": ("QSCOPE_MODEL",),
-                "prompt": ("STRING", {"multiline": True, "default": "Once upon a time"}),
-                "template": (["raw", "think", "no_think"], {"default": "raw"}),
-                "max_new_tokens": ("INT", {"default": 128, "min": 1, "max": 4096}),
-                "temperature": ("FLOAT", {"default": 0.7, "min": 0.0, "max": 2.0, "step": 0.05}),
-                "top_p": ("FLOAT", {"default": 0.95, "min": 0.0, "max": 1.0, "step": 0.01}),
-                "top_k": ("INT", {"default": 40, "min": 0, "max": 1000}),
-                "repetition_penalty": ("FLOAT", {"default": 1.05, "min": 0.0, "max": 2.0, "step": 0.01}),
-                "seed": ("INT", {"default": 0, "min": 0, "max": 0xFFFFFFFF}),
-                "skip_special_tokens": ("BOOLEAN", {"default": True}),
-            },
-            "optional": {
-                "steer": ("QSCOPE_STEER",),
-            },
-        }
-
-    def run(self, model, prompt, template, max_new_tokens, temperature, top_p,
-            top_k, repetition_penalty, seed, skip_special_tokens, steer=None):
+    def execute(cls, model, prompt, template, max_new_tokens, temperature, top_p,
+                top_k, repetition_penalty, seed, skip_special_tokens, steer=None) -> io.NodeOutput:
         m, tok = model["model"], model["tokenizer"]
         text = runtime.apply_template(prompt, template)
         device = next(m.parameters()).device
@@ -56,7 +62,6 @@ class QwenScopeGenerate:
             pad_token_id=tok.eos_token_id,
         )
 
-        # Build hook context if a steer plan is attached
         ctx = nullcontext()
         steer_info = "no steering"
         if steer is not None and steer.get("kind") == "residual":
@@ -79,13 +84,7 @@ class QwenScopeGenerate:
         new_ids = output_ids[0, input_ids.shape[1]:]
         text_out = tok.decode(new_ids, skip_special_tokens=skip_special_tokens)
         info = f"{steer_info}\ngenerated {new_ids.shape[0]} new tokens"
-        return (text_out, info)
+        return io.NodeOutput(text_out, info)
 
 
-NODE_CLASS_MAPPINGS = {
-    "QwenScopeGenerate": QwenScopeGenerate,
-}
-
-NODE_DISPLAY_NAME_MAPPINGS = {
-    "QwenScopeGenerate": "Generate (Qwen)",
-}
+NODES = [QwenScopeGenerateNode]

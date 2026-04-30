@@ -4,38 +4,41 @@ from __future__ import annotations
 
 import torch
 
-from .. import runtime
+from comfy_api.latest import io
+
+from ..qtypes import QSCOPE_SAE, QSCOPE_STEER
 
 
-QSCOPE_STEER = "QSCOPE_STEER"
-
-
-class QwenScopeFeatureDirection:
+class QwenScopeFeatureDirectionNode(io.ComfyNode):
     """Pull a single feature's decoder vector from the SAE as a direction."""
 
-    CATEGORY = "QwenScope/Steer"
-    RETURN_TYPES = ("QSCOPE_STEER", "STRING")
-    RETURN_NAMES = ("steer", "info")
-    FUNCTION = "build"
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="QwenScopeFeatureDirection",
+            display_name="Feature → Direction",
+            category="QwenScope/Steer",
+            description="Build a steer plan from an SAE feature's W_dec column.",
+            inputs=[
+                QSCOPE_SAE.Input("sae"),
+                io.Int.Input("feature_idx", default=0, min=0, max=200000),
+                io.Float.Input("strength", default=1.0, min=-8.0, max=8.0, step=0.05),
+                io.String.Input(
+                    "layer_spec", default="middle",
+                    tooltip="'all', 'early', 'middle', 'late', or 'a,b-c,d:0.5'-style mask",
+                ),
+                io.Boolean.Input("normalize", default=True),
+                io.Boolean.Input("last_token_only", default=False),
+            ],
+            outputs=[
+                QSCOPE_STEER.Output(display_name="steer"),
+                io.String.Output(display_name="info"),
+            ],
+        )
 
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "sae": ("QSCOPE_SAE",),
-                "feature_idx": ("INT", {"default": 0, "min": 0, "max": 200000}),
-                "strength": ("FLOAT", {"default": 1.0, "min": -8.0, "max": 8.0, "step": 0.05}),
-                "layer_spec": ("STRING", {
-                    "default": "middle",
-                    "tooltip": "'all', 'early', 'middle', 'late', or 'a,b-c,d:0.5' style mask",
-                }),
-                "normalize": ("BOOLEAN", {"default": True}),
-                "last_token_only": ("BOOLEAN", {"default": False}),
-            },
-        }
-
-    def build(self, sae, feature_idx: int, strength: float, layer_spec: str,
-              normalize: bool, last_token_only: bool):
+    def execute(cls, sae, feature_idx, strength, layer_spec,
+                normalize, last_token_only) -> io.NodeOutput:
         sae_dict = sae["sae"]
         W_dec = sae_dict.get("W_dec")
         if W_dec is None:
@@ -57,31 +60,35 @@ class QwenScopeFeatureDirection:
         info = (f"direction from {plan['source']}\n"
                 f"strength={strength}  layers={layer_spec}  norm={normalize}  "
                 f"last_only={last_token_only}")
-        return (plan, info)
+        return io.NodeOutput(plan, info)
 
 
-class QwenScopeResidualSteer:
+class QwenScopeResidualSteerNode(io.ComfyNode):
     """Build a steer plan from a custom direction tensor (advanced)."""
 
-    CATEGORY = "QwenScope/Steer"
-    RETURN_TYPES = ("QSCOPE_STEER", "STRING")
-    RETURN_NAMES = ("steer", "info")
-    FUNCTION = "build"
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="QwenScopeResidualSteer",
+            display_name="Residual Steer (custom dir)",
+            category="QwenScope/Steer",
+            description="Build a steer plan from any direction tensor.",
+            inputs=[
+                io.Latent.Input("direction"),
+                io.Float.Input("strength", default=1.0, min=-8.0, max=8.0, step=0.05),
+                io.String.Input("layer_spec", default="middle"),
+                io.Boolean.Input("normalize", default=True),
+                io.Boolean.Input("last_token_only", default=False),
+            ],
+            outputs=[
+                QSCOPE_STEER.Output(display_name="steer"),
+                io.String.Output(display_name="info"),
+            ],
+        )
 
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "direction": ("LATENT",),
-                "strength": ("FLOAT", {"default": 1.0, "min": -8.0, "max": 8.0, "step": 0.05}),
-                "layer_spec": ("STRING", {"default": "middle"}),
-                "normalize": ("BOOLEAN", {"default": True}),
-                "last_token_only": ("BOOLEAN", {"default": False}),
-            },
-        }
-
-    def build(self, direction, strength: float, layer_spec: str,
-              normalize: bool, last_token_only: bool):
+    def execute(cls, direction, strength, layer_spec,
+                normalize, last_token_only) -> io.NodeOutput:
         d = direction["samples"] if isinstance(direction, dict) else direction
         d = d.detach().to(dtype=torch.float32, device="cpu").reshape(-1)
         plan = {
@@ -94,15 +101,7 @@ class QwenScopeResidualSteer:
             "source": f"custom dim={d.shape[0]}",
         }
         info = f"direction dim={d.shape[0]}  strength={strength}  layers={layer_spec}"
-        return (plan, info)
+        return io.NodeOutput(plan, info)
 
 
-NODE_CLASS_MAPPINGS = {
-    "QwenScopeFeatureDirection": QwenScopeFeatureDirection,
-    "QwenScopeResidualSteer": QwenScopeResidualSteer,
-}
-
-NODE_DISPLAY_NAME_MAPPINGS = {
-    "QwenScopeFeatureDirection": "Feature → Direction",
-    "QwenScopeResidualSteer": "Residual Steer (custom dir)",
-}
+NODES = [QwenScopeFeatureDirectionNode, QwenScopeResidualSteerNode]
