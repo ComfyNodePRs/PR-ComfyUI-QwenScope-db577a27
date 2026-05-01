@@ -87,3 +87,23 @@ def base_models() -> list[str]:
         if e.base_model_id not in seen:
             seen.append(e.base_model_id)
     return seen
+
+
+# Best-known hidden sizes per base model. Used only for "did you mean…?"
+# suggestions when an SAE / encoder dim doesn't match — the SAE weights
+# themselves remain the authoritative source.
+_KNOWN_D_MODEL: dict[str, int] = {
+    "Qwen/Qwen3.5-2B": 2048,
+    "Qwen/Qwen3.5-9B": 4096,
+    "Qwen/Qwen3.5-27B": 5120,
+    "Qwen/Qwen3.5-35B-A3B": 4096,
+    "Qwen/Qwen3-1.7B-Base": 2048,
+    "Qwen/Qwen3-8B-Base": 4096,
+    "Qwen/Qwen3-30B-A3B-Base": 2048,
+}
+
+
+def suggest_for_d_model(d_model: int) -> list[SAEEntry]:
+    """Registry entries whose underlying base model has the given hidden size."""
+    return [e for e in SAE_REGISTRY
+            if _KNOWN_D_MODEL.get(e.base_model_id) == d_model]
