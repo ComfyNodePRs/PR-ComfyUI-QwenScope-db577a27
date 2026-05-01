@@ -17,7 +17,7 @@ except Exception as _api_error:                          # pragma: no cover
     )
 
 # (module_name, attr_name_in_NODES_list_optional)
-_NODE_MODULES = ["loaders", "capture", "inspect", "steer", "lens", "generate"]
+_NODE_MODULES = ["loaders", "capture", "inspect", "steer", "lens", "train", "generate"]
 
 
 def _collect_nodes() -> list:
