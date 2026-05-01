@@ -85,20 +85,21 @@ def get_decoder_layers(model) -> list:
 
 _SAE_LRU: "OrderedDict[tuple, dict]" = OrderedDict()
 _SAE_CACHE_MAX = 8
-_SAE_DIRS: dict[str, str] = {}
 
 
-def _sae_local_dir(sae_repo_id: str) -> str:
-    """Resolve to a local dir; download from HF Hub on first access."""
+def _sae_layer_path(sae_repo_id: str, layer: int) -> str:
+    """Resolve a single layer.sae.pt file; downloads only that one file."""
+    filename = f"layer{layer}.sae.pt"
     if os.path.isdir(sae_repo_id):
-        return sae_repo_id
-    if sae_repo_id in _SAE_DIRS:
-        return _SAE_DIRS[sae_repo_id]
-    from huggingface_hub import snapshot_download
-    print(f"[QwenScope] fetching SAE pack {sae_repo_id}")
-    path = snapshot_download(sae_repo_id, token=_hf_token())
-    _SAE_DIRS[sae_repo_id] = path
-    return path
+        path = os.path.join(sae_repo_id, filename)
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"SAE shard not found: {path}")
+        return path
+
+    from huggingface_hub import hf_hub_download
+
+    print(f"[QwenScope] fetching {filename} from {sae_repo_id}")
+    return hf_hub_download(repo_id=sae_repo_id, filename=filename, token=_hf_token())
 
 
 def load_sae_layer(sae_repo_id: str, layer: int, device: torch.device | None = None) -> dict:
@@ -109,10 +110,7 @@ def load_sae_layer(sae_repo_id: str, layer: int, device: torch.device | None = N
         _SAE_LRU.move_to_end(key)
         return _SAE_LRU[key]
 
-    root = _sae_local_dir(sae_repo_id)
-    path = os.path.join(root, f"layer{layer}.sae.pt")
-    if not os.path.exists(path):
-        raise FileNotFoundError(f"SAE shard not found: {path}")
+    path = _sae_layer_path(sae_repo_id, layer)
     try:
         sae = torch.load(path, map_location=device, weights_only=True)
     except TypeError:
@@ -194,45 +192,66 @@ def capture_all_hiddens(model, input_ids: torch.Tensor, layers_idx: Iterable[int
 
 # ── Steering hooks ────────────────────────────────────────────────────
 
-@contextmanager
-def residual_steering(model, direction: torch.Tensor, layer_strengths: dict[int, float],
-                      *, normalize: bool = True, last_token_only: bool = False):
-    """Add `direction` (scaled) to the residual stream at chosen layers."""
-    layers = get_decoder_layers(model)
+def _build_steering_hook(direction: torch.Tensor, strength: float,
+                         *, normalize: bool, last_token_only: bool):
+    """Closure factory used by both ctx-managed and persistent steering."""
+    def hook(_m, _i, out):
+        raw = out[0] if isinstance(out, tuple) else out
+        if not torch.is_tensor(raw):
+            return out
+        h = raw.float()
+        d = direction.to(h.device, dtype=torch.float32)
+        if normalize:
+            avg = h.norm(dim=-1, keepdim=True).mean().clamp(min=1e-6)
+            delta = F.normalize(d, dim=0).view(1, 1, -1) * (strength * 0.3 * avg)
+        else:
+            delta = d.view(1, 1, -1) * strength
+        if last_token_only:
+            h = h.clone()
+            h[:, -1:, :] = h[:, -1:, :] + delta
+        else:
+            h = h + delta
+        h = h.to(raw.dtype)
+        return (h,) + out[1:] if isinstance(out, tuple) else h
+    return hook
+
+
+def install_steering_hooks(layers: list, direction: torch.Tensor,
+                           layer_strengths: dict[int, float],
+                           *, normalize: bool = True, last_token_only: bool = False) -> list:
+    """Install persistent steering hooks; return handles for later removal."""
     handles = []
     for idx, layer in enumerate(layers):
         s = float(layer_strengths.get(idx, 0.0))
         if abs(s) < 1e-6:
             continue
+        hook = _build_steering_hook(direction, s, normalize=normalize,
+                                    last_token_only=last_token_only)
+        handles.append(layer.register_forward_hook(hook))
+    return handles
 
-        def _make(strength: float):
-            def hook(_m, _i, out):
-                raw = out[0] if isinstance(out, tuple) else out
-                if not torch.is_tensor(raw):
-                    return out
-                h = raw.float()
-                d = direction.to(h.device, dtype=torch.float32)
-                if normalize:
-                    avg = h.norm(dim=-1, keepdim=True).mean().clamp(min=1e-6)
-                    delta = F.normalize(d, dim=0).view(1, 1, -1) * (strength * 0.3 * avg)
-                else:
-                    delta = d.view(1, 1, -1) * strength
-                if last_token_only:
-                    h = h.clone()
-                    h[:, -1:, :] = h[:, -1:, :] + delta
-                else:
-                    h = h + delta
-                h = h.to(raw.dtype)
-                return (h,) + out[1:] if isinstance(out, tuple) else h
-            return hook
 
-        handles.append(layer.register_forward_hook(_make(s)))
+def remove_hooks(handles: list) -> None:
+    for h in handles:
+        try:
+            h.remove()
+        except Exception:
+            pass
 
+
+@contextmanager
+def residual_steering(model, direction: torch.Tensor, layer_strengths: dict[int, float],
+                      *, normalize: bool = True, last_token_only: bool = False):
+    """Add `direction` (scaled) to the residual stream at chosen layers."""
+    layers = get_decoder_layers(model)
+    handles = install_steering_hooks(
+        layers, direction, layer_strengths,
+        normalize=normalize, last_token_only=last_token_only,
+    )
     try:
         yield len(handles)
     finally:
-        for h in handles:
-            h.remove()
+        remove_hooks(handles)
 
 
 # ── Chat templates (Qwen ChatML) ──────────────────────────────────────
