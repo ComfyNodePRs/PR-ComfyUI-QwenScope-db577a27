@@ -51,12 +51,20 @@ All nodes live under the **QwenScope** category in the node menu.
 | Loaders | **Load Qwen Model** | Load a Qwen base LM + tokenizer from a registry preset or custom HF id. |
 | Loaders | **Load Qwen-Scope SAE** | Load one layer of a Qwen-Scope SAE pack (LRU-cached). |
 | Capture | **Analyze Prompt (SAE)** | Run a prompt → capture residual at the SAE's layer → encode features. |
+| Capture | **Analyze CLIP (SAE)** | Same, but for ComfyUI `CLIP` text encoders (FLUX.2's Qwen3-8B, Qwen-Image's Qwen2.5-VL, fp4mixed/fp8mixed/GGUF — anything ComfyUI can load). |
 | Capture | **Capture Residual** | Lower-level: just capture residual hidden states (no SAE). |
 | Inspect | **Feature Heatmap** | Top-K features × tokens, coloured by activation. → IMAGE |
 | Inspect | **Token Activation Strip** | Tokens as coloured chips by per-token max or a chosen feature. → IMAGE |
 | Inspect | **Top Features** | Bar chart + markdown table of top mean-activation features. → IMAGE + STRING |
 | Steer | **Feature → Direction** | Build a steer plan from an SAE feature's decoder vector. |
 | Steer | **Residual Steer (custom dir)** | Build a steer plan from any direction tensor. |
+| Steer | **Steer Conditioning** | Add a steer direction to CONDITIONING (post-CLIPTextEncode). Cleanest for image flows. |
+| Steer | **Steer CLIP** | Install hooks on a `CLIP` and return it; for multi-layer residual interventions. |
+| Steer | **Clear CLIP Steering** | Remove all QwenScope hooks from a `CLIP`. |
+| Lens | **Save Lens** | Persist a steer plan to `lenses/qwenscope/<name>.safetensors`. |
+| Lens | **Load Lens** | Load a saved lens (or any compatible `.pt` / `.safetensors`) as a steer plan. |
+| Lens | **Combine Lenses** | Sum up to 4 weighted steer plans into one (e.g. `0.8 × cinematic + 0.5 × moody`). |
+| Train | **Train Lens (Contrastive)** | Train a direction from positive / negative prompt pairs (~30s). |
 | Generate | **Generate (Qwen)** | `model.generate()` with optional steering hooks active. |
 
 ## Quick start graph
@@ -74,6 +82,74 @@ Load Qwen-Scope SAE ──► Feature → Direction ──► Generate (Qwen) �
                                                      │
                        Load Qwen Model ──────────────┘
 ```
+
+## Image-model flows (FLUX.2 / Qwen-Image)
+
+Image models that use a Qwen text encoder can be analysed and steered without
+loading a separate Qwen LLM. Two patterns:
+
+**Conditioning-level (preferred for most workflows — same shape as ConceptSteer):**
+
+```
+[Load CLIP] ─► CLIP ─► [CLIPTextEncode] ─► CONDITIONING ─► [Steer Conditioning] ─► [KSampler]
+                                                              ▲
+                                  [Load Lens] / [Feature → Direction]
+```
+
+**CLIP-level (multi-layer residual interventions):**
+
+```
+[Load CLIP] ─► CLIP ─► [Steer CLIP] ─► CLIP ─► [CLIPTextEncode] ─► [KSampler]
+                            ▲
+              [Feature → Direction]
+```
+
+Conditioning-level steering runs once on the encoded tensor (no hooks, faster).
+CLIP-level steering can intervene at multiple layers but installs hooks that
+persist on the CLIP object until you run **Clear CLIP Steering**.
+
+### Training your own lens
+
+For concepts that aren't a single SAE feature — "cinematic", "vintage film", "ethereal" — train a direction from prompt pairs. Same recipe as ConceptSteer's `Train Lens (Contrastive)`, but routed through the QwenScope CLIP bridge so it works with FLUX.2 / Qwen-Image / quantised encoders without loading a separate Qwen LLM.
+
+```
+[Load CLIP] ─► CLIP ─► [Train Lens (Contrastive)] ─► steer ─► [Save Lens]
+                              ▲
+                  positive_texts (one per line)
+                  negative_texts (one per line, equal count)
+                  layer (-1 = last, recommended for Steer Conditioning)
+```
+
+**Tips for good lenses:**
+- 8–12 prompt pairs is usually enough; 20+ is diminishing returns.
+- Pairs should differ *only* on the target concept. "A cinematic dramatic portrait" vs "A casual snapshot portrait" beats "A cinematic dramatic portrait" vs "A photo of a dog."
+- Use `layer = -1` (last layer) for use with **Steer Conditioning**; pick a middle layer for **Steer CLIP** at the same layer.
+- Set `save_name` to auto-persist after training; or chain into **Save Lens** manually.
+
+### Lenses
+
+Save a steer plan to disk and reuse it across workflows. Same idea as ConceptSteer's lenses, format is `.safetensors` with metadata in the header.
+
+```
+[Feature → Direction] ─► steer ─► [Save Lens (name="cinematic")] ─► steer
+                                                                       │
+                                                                       ▼
+                                                  later: [Load Lens] ─► steer ─► [Steer Conditioning]
+```
+
+Saved lenses land in `lenses/qwenscope/`. The dropdown in **Load Lens** also picks up `.pt` lenses from any `lenses/` directory under either the package or `ComfyUI/lenses/` (so your conceptsteer lenses still load).
+
+**Quantisation:** the bridge works on whatever weights ComfyUI loaded. fp16/bf16
+is drop-in. fp8mixed activations are close enough to bf16 that SAE features fire
+correctly. fp4mixed is noisier — high-mean features are still robust, rare-firing
+ones drift; expect to push `strength` higher than you would on full precision.
+
+**Pairings worth trying:**
+
+| Image model | Text encoder | SAE pack |
+| --- | --- | --- |
+| FLUX.2 [klein] 9B | Qwen3-8B | `Qwen/SAE-Res-Qwen3-8B-Base-W64K-L0_50` (or `L0_100`) |
+| Qwen-Image | Qwen2.5-VL-7B | n/a yet (no Qwen2.5-VL SAE released) |
 
 ### Layer spec syntax
 
